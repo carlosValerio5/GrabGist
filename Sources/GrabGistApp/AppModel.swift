@@ -48,6 +48,8 @@ final class AppModel {
     private(set) var permissionRequested = false
 
     var isWorking: Bool { phase != .idle }
+    /// Debug screenshots (-GrabGistPreview): keep the sample state steady.
+    @ObservationIgnored private(set) var isPreview = false
     var hasLastImage: Bool { lastImage != nil }
 
     /// Kept only for re-running; dropped 2 minutes after a grab unless the result window is open.
@@ -91,7 +93,9 @@ final class AppModel {
         registerHotKeys()
         Task {
             await warmup.observe { state in
-                Task { @MainActor in AppModel.shared.visionState = state }
+                Task { @MainActor in
+                    if !AppModel.shared.isPreview { AppModel.shared.visionState = state }
+                }
             }
             await warmup.warm(settings.visionRecognizer())
         }
@@ -408,16 +412,39 @@ final class AppModel {
     #if DEBUG
     @ObservationIgnored private var previewPanel: NSPanel?
 
-    /// Debug builds only: `GrabGistApp -GrabGistPreview result|toast|engines|shortcuts|about`
+    /// Debug builds only: `GrabGistApp -GrabGistPreview general|engines|shortcuts|about|result|result-markdown|menu|toast|toast-hold`
     /// opens a screen with sample data, for checking the design without clicking through.
     func showPreview(_ name: String) {
-        let sample = "Quarterly report\n\nRegion\tRevenue\tGrowth\nNorth\t1,204\t12%\nSouth\t980\t8%\n\n- Revenue grew in every region\n- Costs stayed flat"
+        isPreview = true
+        visionState = .ready
+        let sample = "Q4 launch plan\n\nRegion\tRevenue\tGrowth\nNorth\t$1.20M\t+12%\nSouth\t$0.98M\t+8%\nWest\t$1.46M\t+17%\n\n- Ship the menu bar app on Dec 18\n- Move pricing review to January"
         lastResult = ExtractionResult(text: sample, engine: .appleVision, mode: .raw, notes: [], duration: .milliseconds(184),
                                       timings: [Timing("recognize", .milliseconds(182)), Timing("layout", .milliseconds(1))])
         resultText = sample
         lastImage = Data([0])
         switch name {
         case "result": resultPanel.show(model: self)
+        case "result-markdown":
+            let markdown = """
+            ## Q4 launch plan
+
+            | Region | Revenue | Growth |
+            |---|---|---|
+            | North | $1.20M | +12% |
+            | South | $0.98M | +8% |
+            | West | $1.46M | +17% |
+
+            - Ship the menu bar app on **Dec 18**
+            - Move pricing review to January
+            - Keep Apple Vision as the default engine
+            """
+            lastResult = ExtractionResult(text: markdown, engine: .appleVision, mode: .markdown, notes: [],
+                                          duration: .milliseconds(191),
+                                          timings: [Timing("recognize", .milliseconds(189)), Timing("layout", .milliseconds(1))])
+            resultText = markdown
+            lastMode = .markdown
+            resultPanel.show(model: self)
+        case "toast-hold": toast.show(.done(title: "Copied", detail: "56 words · 191 ms"), sticky: true)
         case "toast": toast.show(.done(title: "Copied", detail: "24 words · 184 ms"))
         case "toast-working": toast.show(.working(title: "Writing gist…", detail: "Apple Vision"))
         case "toast-error": toast.show(.error("Ollama isn't running at http://127.0.0.1:11434."))
@@ -431,6 +458,21 @@ final class AppModel {
             panel.orderFrontRegardless()
             previewPanel = panel
         default: AppWindows.shared.showMain(Pane(rawValue: name) ?? .general)
+        }
+        // Captures for the README need 2x pixels: move everything to a Retina screen.
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            Self.moveVisibleWindowsToSharpestScreen()
+        }
+    }
+
+    private static func moveVisibleWindowsToSharpestScreen() {
+        guard let screen = NSScreen.screens.max(by: { $0.backingScaleFactor < $1.backingScaleFactor }) else { return }
+        let frame = screen.visibleFrame
+        for window in NSApp.windows where window.isVisible && window.frame.width > 40 {
+            let size = window.frame.size
+            let y = window.level == .statusBar ? frame.minY + 72 : frame.midY - size.height / 2
+            window.setFrameOrigin(NSPoint(x: frame.midX - size.width / 2, y: y))
         }
     }
     #endif

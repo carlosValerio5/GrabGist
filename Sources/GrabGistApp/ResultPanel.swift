@@ -121,7 +121,7 @@ struct ResultView: View {
             .padding(16)
         } else if let result = model.lastResult {
             VStack(alignment: .leading, spacing: 0) {
-                ResultTextView(text: $model.resultText, monospaced: result.mode == .raw)
+                ResultTextView(text: $model.resultText, monospaced: result.mode == .raw || result.mode == .markdown)
                 if !result.notes.isEmpty {
                     VStack(alignment: .leading, spacing: 3) {
                         ForEach(result.notes, id: \.self) { note in

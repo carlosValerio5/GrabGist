@@ -23,7 +23,7 @@ else
     echo "warning: ad-hoc signing; Screen Recording permission resets on every rebuild." >&2
     echo "         Run scripts/create-signing-identity.sh once to fix that." >&2
 fi
-VERSION="${GRABGIST_VERSION:-0.1.0}"
+VERSION="${GRABGIST_VERSION:-1.0.0}"
 APP="dist/GrabGist.app"
 
 swift build -c "$CONFIG" --product GrabGistApp

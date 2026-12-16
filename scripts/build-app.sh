@@ -1,0 +1,49 @@
+#!/bin/zsh
+# Builds dist/GrabGist.app from the SwiftPM GrabGistApp target.
+#
+#   scripts/build-app.sh            release build, ad-hoc signed
+#   GRABGIST_SIGN_IDENTITY="Apple Development: …" scripts/build-app.sh
+#
+# Use a real signing identity if you can: macOS ties the Screen Recording
+# permission to the signature, and an ad-hoc signature changes on every build,
+# so you would have to allow it again after each rebuild.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+CONFIG="${GRABGIST_CONFIG:-release}"
+IDENTITY="${GRABGIST_SIGN_IDENTITY:--}"
+VERSION="${GRABGIST_VERSION:-0.1.0}"
+APP="dist/GrabGist.app"
+
+swift build -c "$CONFIG" --product GrabGistApp
+swift build -c "$CONFIG" --product grabgist
+BIN="$(swift build -c "$CONFIG" --show-bin-path)"
+
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BIN/GrabGistApp" "$APP/Contents/MacOS/GrabGist"
+cp "$BIN/grabgist" "$APP/Contents/Resources/grabgist"
+
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>dev.grabgist.GrabGist</string>
+    <key>CFBundleName</key><string>GrabGist</string>
+    <key>CFBundleDisplayName</key><string>GrabGist</string>
+    <key>CFBundleExecutable</key><string>GrabGist</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+    <key>CFBundleVersion</key><string>${VERSION}</string>
+    <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+
+codesign --force --options runtime --sign "$IDENTITY" "$APP/Contents/Resources/grabgist"
+codesign --force --options runtime --sign "$IDENTITY" "$APP"
+codesign --verify --strict "$APP"
+echo "Built $APP (signed with: $IDENTITY)"

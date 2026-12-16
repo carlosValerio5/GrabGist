@@ -8,9 +8,12 @@ struct GrabGistApp: App {
     @State private var model = AppModel.shared
 
     var body: some Scene {
-        MenuBarExtra("GrabGist", systemImage: model.isWorking ? "hourglass" : "text.viewfinder") {
-            MenuContent(model: model)
+        MenuBarExtra {
+            MenuPopover(model: model)
+        } label: {
+            Image(systemName: model.isWorking ? "hourglass" : "text.viewfinder")
         }
+        .menuBarExtraStyle(.window)
     }
 }
 
@@ -18,55 +21,162 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Menu bar only, also when run unbundled with `swift run`.
         NSApp.setActivationPolicy(.accessory)
+        NSApp.appearance = NSAppearance(named: .darkAqua)
         MainActor.assumeIsolated {
-            for (index, mode) in ExtractionMode.allCases.enumerated() {
-                HotKeyCenter.shared.register(digit: index + 1) {
-                    AppModel.shared.grab(mode)
-                }
+            let showMain = AppModel.shared.start()
+            #if DEBUG
+            if let preview = UserDefaults.standard.string(forKey: "GrabGistPreview") {
+                AppModel.shared.showPreview(preview)
+                return
             }
-            AppWindows.shared.showHome()
+            #endif
+            if showMain { AppWindows.shared.showMain() }
         }
     }
 
-    /// Opening the app again (Finder, Spotlight, `open`) shows the Home window.
+    /// Opening the app again (Finder, Spotlight, `open`) shows the main window.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        MainActor.assumeIsolated { AppWindows.shared.showHome() }
+        MainActor.assumeIsolated { AppWindows.shared.showMain() }
         return false
     }
 }
 
-struct MenuContent: View {
+extension AppWindows {
+    /// Gets GrabGist's own windows out of the way before the user selects a region.
+    func hideForCapture() {
+        for window in NSApp.windows where window.isVisible && !(window is NSPanel && window.level == .statusBar) {
+            if window.className.contains("MenuBarExtra") || window.title == "GrabGist" {
+                window.orderOut(nil)
+            }
+        }
+    }
+}
+
+/// The menu bar pop-over: four grab rows, the last result, and the way into the app.
+struct MenuPopover: View {
     @Bindable var model: AppModel
 
     var body: some View {
-        ForEach(Array(ExtractionMode.allCases.enumerated()), id: \.element) { index, mode in
-            Button("Grab \(mode.displayName) — \(model.settings.engine(for: mode).displayName)") {
-                model.grab(mode)
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            divider
+            VStack(spacing: 1) {
+                ForEach(ExtractionMode.allCases, id: \.self) { mode in
+                    HoverRow {
+                        run { model.grab(mode) }
+                    } content: {
+                        HStack(spacing: 10) {
+                            Image(systemName: icon(for: mode))
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.muted)
+                                .frame(width: 16)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(mode.displayName).font(Theme.body).foregroundStyle(Theme.text)
+                                Text(model.settings.engine(for: mode).displayName)
+                                    .font(Theme.caption).foregroundStyle(Theme.faint)
+                            }
+                            Spacer()
+                            KeyCap(text: model.shortcut(for: mode))
+                        }
+                    }
+                }
             }
-            .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: [.control, .shift])
+            .padding(6)
+
+            if let result = model.lastResult, !model.isWorking {
+                divider
+                HoverRow {
+                    close()
+                    model.showResult()
+                } content: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Last result").font(Theme.caption).foregroundStyle(Theme.faint)
+                            Spacer()
+                            KeyCap(text: "\(model.hotKeyModifiers.symbols)0")
+                        }
+                        Text(result.text)
+                            .font(Theme.small)
+                            .foregroundStyle(Theme.text2)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(6)
+            }
+
+            divider
+            HStack(spacing: 4) {
+                footerButton("From clipboard", icon: "doc.on.clipboard") { run { model.extractFromClipboard(.raw) } }
+                footerButton("From file…", icon: "photo") { close(); model.openImage(.raw) }
+                Spacer()
+                footerButton(nil, icon: "gearshape") { close(); AppWindows.shared.showMain() }
+                    .help("Open GrabGist")
+                footerButton(nil, icon: "power") { NSApp.terminate(nil) }
+                    .help("Quit GrabGist")
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
         }
-        Divider()
-        Menu("From Clipboard Image") {
-            ForEach(ExtractionMode.allCases, id: \.self) { mode in
-                Button(mode.displayName) { model.extractFromClipboard(mode) }
+        .frame(width: 300)
+        .background(Theme.background)
+        .preferredColorScheme(.dark)
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "text.viewfinder").foregroundStyle(Theme.accent)
+            Text("GrabGist").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
+            Spacer()
+            if !model.hasScreenPermission {
+                Button { close(); AppWindows.shared.showMain(.general) } label: {
+                    Tag(text: "Needs permission", systemImage: "exclamationmark.triangle.fill", color: Theme.cloud)
+                }
+                .buttonStyle(.plain)
+            } else if model.isWorking {
+                ProgressView().controlSize(.mini).tint(Theme.muted)
+            } else {
+                VisionStatusLine(state: model.visionState)
             }
         }
-        Menu("From Image File…") {
-            ForEach(ExtractionMode.allCases, id: \.self) { mode in
-                Button(mode.displayName) { model.openImage(mode) }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+    }
+
+    private var divider: some View {
+        Rectangle().fill(Theme.line).frame(height: 1)
+    }
+
+    private func footerButton(_ title: String?, icon: String, action: @escaping () -> Void) -> some View {
+        HoverRow(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 11))
+                if let title { Text(title).font(Theme.caption) }
             }
+            .foregroundStyle(Theme.muted)
         }
-        if model.lastResult != nil || model.lastError != nil {
-            Button("Show Last Result") { model.showResult() }
+        .fixedSize()
+    }
+
+    private func icon(for mode: ExtractionMode) -> String {
+        switch mode {
+        case .raw: "text.alignleft"
+        case .markdown: "number"
+        case .gist: "sparkles"
+        case .translate: "globe"
         }
-        if model.isWorking {
-            Button("Cancel") { model.cancel() }
+    }
+
+    private func close() {
+        NSApp.keyWindow?.orderOut(nil)
+    }
+
+    /// Closes the pop-over first so it isn't in the way of the selection.
+    private func run(_ action: @escaping @MainActor () -> Void) {
+        close()
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            action()
         }
-        Divider()
-        Button("Show GrabGist Window") { AppWindows.shared.showHome() }
-        Button("Settings…") { AppWindows.shared.showSettings() }
-        .keyboardShortcut(",")
-        Button("Quit GrabGist") { NSApp.terminate(nil) }
-            .keyboardShortcut("q")
     }
 }

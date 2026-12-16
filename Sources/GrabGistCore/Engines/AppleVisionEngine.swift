@@ -1,14 +1,29 @@
 import Foundation
 import Vision
 
+public enum VisionRecognitionLevel: String, Sendable, Hashable {
+    /// Best quality. Its model takes ~25s to load the first time an app (at a given
+    /// path) uses it; macOS caches it after that.
+    case accurate
+    /// Lower quality, but loads instantly. Used while the accurate model warms up.
+    case fast
+}
+
 /// Apple's on-device OCR (`VNRecognizeTextRequest`).
-public struct VisionTextRecognizer: TextRecognizer {
+public struct VisionTextRecognizer: TextRecognizer, Hashable {
+    public var level: VisionRecognitionLevel
     /// Fixes likely misreadings using a dictionary. Good for prose, can hurt code.
     public var usesLanguageCorrection: Bool
-    /// BCP-47 codes ("en-US", "es-ES"). Empty means detect automatically.
+    /// BCP-47 codes ("en-US", "es-ES"), in priority order. Empty means detect automatically,
+    /// which doubles the first-load time.
     public var recognitionLanguages: [String]
 
-    public init(usesLanguageCorrection: Bool = true, recognitionLanguages: [String] = []) {
+    public init(
+        level: VisionRecognitionLevel = .accurate,
+        usesLanguageCorrection: Bool = true,
+        recognitionLanguages: [String] = []
+    ) {
+        self.level = level
         self.usesLanguageCorrection = usesLanguageCorrection
         self.recognitionLanguages = recognitionLanguages
     }
@@ -16,14 +31,7 @@ public struct VisionTextRecognizer: TextRecognizer {
     public func recognize(_ imageData: Data) async throws -> [RecognizedLine] {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let request = VNRecognizeTextRequest()
-                request.recognitionLevel = .accurate
-                request.usesLanguageCorrection = usesLanguageCorrection
-                if recognitionLanguages.isEmpty {
-                    request.automaticallyDetectsLanguage = true
-                } else {
-                    request.recognitionLanguages = recognitionLanguages
-                }
+                let request = makeRequest()
                 do {
                     try VNImageRequestHandler(data: imageData).perform([request])
                     let lines = (request.results ?? []).compactMap { observation -> RecognizedLine? in
@@ -37,6 +45,59 @@ public struct VisionTextRecognizer: TextRecognizer {
             }
         }
     }
+
+    private func makeRequest() -> VNRecognizeTextRequest {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = level == .fast ? .fast : .accurate
+        request.usesLanguageCorrection = usesLanguageCorrection
+        if recognitionLanguages.isEmpty {
+            request.automaticallyDetectsLanguage = true
+        } else {
+            request.recognitionLanguages = recognitionLanguages
+        }
+        return request
+    }
+
+    /// Languages the accurate recognizer supports, e.g. ["en-US", "fr-FR", ...].
+    public static func supportedLanguages() -> [String] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        return (try? request.supportedRecognitionLanguages()) ?? ["en-US"]
+    }
+}
+
+/// Picks Vision recognition languages from the user's preferred languages.
+public enum VisionLanguages {
+    /// Maps preferred languages ("es-MX", "en-GB", "zh-Hans-CN") to the closest supported
+    /// Vision languages ("es-ES", "en-US", "zh-Hans"), keeping the user's order.
+    /// Always returns at least one language.
+    public static func choose(preferred: [String], supported: [String]) -> [String] {
+        var chosen: [String] = []
+        for identifier in preferred {
+            guard let match = closest(to: identifier, in: supported), !chosen.contains(match) else { continue }
+            chosen.append(match)
+        }
+        if chosen.isEmpty {
+            chosen = [supported.first { $0.lowercased() == "en-us" } ?? supported.first ?? "en-US"]
+        }
+        return chosen
+    }
+
+    /// The languages to use for the current user (from System Settings → Language & Region).
+    public static let forCurrentUser: [String] =
+        choose(preferred: Locale.preferredLanguages, supported: VisionTextRecognizer.supportedLanguages())
+
+    private static func closest(to identifier: String, in supported: [String]) -> String? {
+        var parts = identifier.replacingOccurrences(of: "_", with: "-").split(separator: "-").map(String.init)
+        // Try the full identifier, then drop the last part: zh-Hans-CN → zh-Hans → zh.
+        while !parts.isEmpty {
+            let candidate = parts.joined(separator: "-").lowercased()
+            if let exact = supported.first(where: { $0.lowercased() == candidate }) { return exact }
+            if let prefixed = supported.first(where: { $0.lowercased().hasPrefix(candidate + "-") }) { return prefixed }
+            parts.removeLast()
+        }
+        return nil
+    }
 }
 
 /// The default engine. Reads text with Apple Vision, rebuilds the layout, and
@@ -44,11 +105,24 @@ public struct VisionTextRecognizer: TextRecognizer {
 public struct AppleVisionEngine: TextExtractor {
     public let id = EngineID.appleVision
     private let recognizer: any TextRecognizer
+    private let quickRecognizer: (any TextRecognizer)?
+    private let isWarm: @Sendable () async -> Bool
     private let languageModels: [any TextTransformer]
 
-    /// - Parameter languageModels: tried in order for Gist and Translate.
-    public init(recognizer: any TextRecognizer = VisionTextRecognizer(), languageModels: [any TextTransformer] = []) {
+    static let quickReadNote = "Quick read: full-accuracy recognition is still loading (first launch only), so small text may be less exact."
+
+    /// - Parameters:
+    ///   - quickRecognizer: used instead of `recognizer` while `isWarm` returns false.
+    ///   - languageModels: tried in order for Gist and Translate.
+    public init(
+        recognizer: any TextRecognizer = VisionTextRecognizer(),
+        quickRecognizer: (any TextRecognizer)? = nil,
+        isWarm: @escaping @Sendable () async -> Bool = { true },
+        languageModels: [any TextTransformer] = []
+    ) {
         self.recognizer = recognizer
+        self.quickRecognizer = quickRecognizer
+        self.isWarm = isWarm
         self.languageModels = languageModels
     }
 
@@ -58,18 +132,39 @@ public struct AppleVisionEngine: TextExtractor {
         guard let size = ImagePreprocessor.pixelSize(of: request.imageData) else {
             throw GrabGistError.invalidImage
         }
-        let lines = try await recognizer.recognize(request.imageData)
+        let clock = ContinuousClock()
+        var notes: [String] = []
+        var active = recognizer
+        if let quickRecognizer, await !isWarm() {
+            active = quickRecognizer
+            notes.append(Self.quickReadNote)
+        }
+
+        var start = clock.now
+        let lines = try await active.recognize(request.imageData)
+        let recognizeTime = clock.now - start
+        try Task.checkCancellation()
+
+        start = clock.now
         let rows = LayoutAnalyzer.rows(from: lines, imageSize: size)
         guard !rows.isEmpty else { throw GrabGistError.noTextFound }
         let plain = PlainTextRenderer.render(rows)
+        let text: String
+        switch request.mode {
+        case .raw, .gist, .translate: text = plain
+        case .markdown: text = MarkdownRenderer.render(rows)
+        }
+        let timings = [Timing("recognize", recognizeTime), Timing("layout", clock.now - start)]
 
         switch request.mode {
-        case .raw:
-            return EngineOutput(text: plain)
-        case .markdown:
-            return EngineOutput(text: MarkdownRenderer.render(rows))
+        case .raw, .markdown:
+            return EngineOutput(text: text, notes: notes, timings: timings)
         case .gist, .translate:
-            return try await rewrite(plain, request: request)
+            start = clock.now
+            var output = try await rewrite(plain, request: request)
+            output.notes = notes + output.notes
+            output.timings = timings + [Timing("language model", clock.now - start)]
+            return output
         }
     }
 
@@ -82,7 +177,8 @@ public struct AppleVisionEngine: TextExtractor {
                 continue
             }
             do {
-                let output = OutputSanitizer.clean(try await model.transform(text, instructions: instructions), mode: request.mode)
+                let raw = try await model.transform(text, instructions: instructions, onPartial: request.onPartialText)
+                let output = OutputSanitizer.clean(raw, mode: request.mode)
                 if !output.isEmpty {
                     return EngineOutput(text: output, notes: ["\(request.mode.displayName) written by \(model.name)."])
                 }

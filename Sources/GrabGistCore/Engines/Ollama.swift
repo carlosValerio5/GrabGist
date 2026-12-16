@@ -88,7 +88,18 @@ public struct OllamaClient: Sendable {
         installed == wanted || (!wanted.contains(":") && installed == wanted + ":latest")
     }
 
-    public func chat(model: String, prompt: String, images: [Data] = [], disableThinking: Bool = false) async throws -> String {
+    /// How long Ollama keeps a model in memory after a request, so the next grab
+    /// doesn't pay the load time again.
+    static let keepAlive = "30m"
+
+    /// - Parameter onPartial: when set, the reply is streamed and this receives the text so far.
+    public func chat(
+        model: String,
+        prompt: String,
+        images: [Data] = [],
+        disableThinking: Bool = false,
+        onPartial: PartialTextHandler? = nil
+    ) async throws -> String {
         struct Message: Encodable { let role: String; let content: String; let images: [String]? }
         struct Options: Encodable { let temperature: Double }
         struct Body: Encodable {
@@ -96,41 +107,98 @@ public struct OllamaClient: Sendable {
             let messages: [Message]
             let stream: Bool
             let think: Bool?
+            let keep_alive: String
             let options: Options
         }
-        struct Reply: Decodable { struct Message: Decodable { let content: String }; let message: Message }
+        struct Reply: Decodable {
+            struct Message: Decodable { let content: String }
+            let message: Message?
+            let done: Bool?
+            let error: String?
+        }
 
         let body = Body(
             model: model,
             messages: [Message(role: "user", content: prompt, images: images.isEmpty ? nil : images.map { $0.base64EncodedString() })],
-            stream: false,
+            stream: onPartial != nil,
             think: disableThinking ? false : nil,
+            keep_alive: Self.keepAlive,
             options: Options(temperature: 0)
         )
-        let data = try await send(path: "api/chat", body: body, timeout: TimeInterval(config.timeoutSeconds))
-        guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { throw OllamaError.badResponse }
-        return reply.message.content
+        let request = try makeRequest(path: "api/chat", body: body, timeout: TimeInterval(config.timeoutSeconds))
+
+        guard let onPartial else {
+            let data = try await send(request)
+            guard let reply = try? JSONDecoder().decode(Reply.self, from: data), let message = reply.message else {
+                throw OllamaError.badResponse
+            }
+            return message.content
+        }
+
+        // Streamed: one JSON object per line, each with the next piece of the answer.
+        let (lines, response) = try await perform { try await transport.lines(for: request) }
+        var text = ""
+        var failureBody = ""
+        for try await line in lines {
+            guard (200..<300).contains(response.statusCode) else {
+                failureBody += line
+                continue
+            }
+            guard !line.isEmpty else { continue }
+            guard let chunk = try? JSONDecoder().decode(Reply.self, from: Data(line.utf8)) else {
+                throw OllamaError.badResponse
+            }
+            if let error = chunk.error { throw OllamaError.server(error) }
+            if let piece = chunk.message?.content, !piece.isEmpty {
+                text += piece
+                onPartial(text)
+            }
+            if chunk.done == true { break }
+        }
+        try check(response, body: Data(failureBody.utf8))
+        return text
+    }
+
+    /// Loads a model into memory ahead of time, so the first grab is fast.
+    public func preload(model: String) async throws {
+        struct Body: Encodable { let model: String; let keep_alive: String }
+        _ = try await send(makeRequest(path: "api/generate", body: Body(model: model, keep_alive: Self.keepAlive), timeout: 120))
     }
 
     private func send<Body: Encodable>(path: String, body: Body?, timeout: TimeInterval) async throws -> Data {
+        try await send(makeRequest(path: path, body: body, timeout: timeout))
+    }
+
+    private func send(_ request: URLRequest) async throws -> Data {
+        let (data, response) = try await perform { try await transport.send(request) }
+        try check(response, body: data)
+        return data
+    }
+
+    private func makeRequest<Body: Encodable>(path: String, body: Body?, timeout: TimeInterval) throws -> URLRequest {
         var request = URLRequest(url: config.baseURL.appending(path: path), timeoutInterval: timeout)
         if let body {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONEncoder().encode(body)
         }
-        let data: Data
-        let response: HTTPURLResponse
+        return request
+    }
+
+    /// Runs a transport call, turning "nothing is listening" into `notRunning`.
+    private func perform<T>(_ call: () async throws -> T) async throws -> T {
         do {
-            (data, response) = try await transport.send(request)
+            return try await call()
         } catch let error as URLError where [.cannotConnectToHost, .cannotFindHost, .networkConnectionLost].contains(error.code) {
             throw OllamaError.notRunning(config.baseURL)
         }
+    }
+
+    private func check(_ response: HTTPURLResponse, body: Data) throws {
         guard (200..<300).contains(response.statusCode) else {
-            let message = (try? JSONDecoder().decode(OllamaFailure.self, from: data))?.error ?? "HTTP \(response.statusCode)"
+            let message = (try? JSONDecoder().decode(OllamaFailure.self, from: body))?.error ?? "HTTP \(response.statusCode)"
             throw OllamaError.server(message)
         }
-        return data
     }
 }
 
@@ -168,7 +236,8 @@ public struct OllamaEngine: TextExtractor {
                 model: model,
                 prompt: Prompts.imageInstructions(for: request),
                 images: [image],
-                disableThinking: thinks
+                disableThinking: thinks,
+                onPartial: request.onPartialText
             )
         } catch let error as URLError where error.code == .timedOut {
             throw GrabGistError.timedOut(.ollama, seconds: client.config.timeoutSeconds)
@@ -203,12 +272,17 @@ public struct OllamaTextModel: TextTransformer {
     }
 
     public func transform(_ text: String, instructions: String) async throws -> String {
+        try await transform(text, instructions: instructions, onPartial: nil)
+    }
+
+    public func transform(_ text: String, instructions: String, onPartial: PartialTextHandler?) async throws -> String {
         let model = client.config.textModel
         let thinks = (try? await client.capabilities(of: model).contains("thinking")) ?? false
         return try await client.chat(
             model: model,
             prompt: Prompts.textPrompt(instructions: instructions, ocrText: text),
-            disableThinking: thinks
+            disableThinking: thinks,
+            onPartial: onPartial
         )
     }
 }

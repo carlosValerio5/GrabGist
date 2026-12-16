@@ -50,10 +50,18 @@ scripts/build-app.sh           # dist/GrabGist.app
 open dist/GrabGist.app
 ```
 
+Opening the app (also when it's already running) shows the GrabGist window with the
+shortcuts, Grab buttons and Settings. It has no Dock icon; its menu bar icon can be hidden
+by the camera notch or a full menu bar, so the window is the way back in.
+
 The first grab asks for **Screen Recording** permission (System Settings → Privacy &
 Security → Screen & System Audio Recording); quit and reopen GrabGist after allowing it.
-With the default ad-hoc signature macOS forgets that permission on every rebuild; set
-`GRABGIST_SIGN_IDENTITY` to an Apple Development identity to keep it.
+macOS ties that permission to the app's signature, and an ad-hoc signature changes on
+every rebuild. Run `scripts/create-signing-identity.sh` once: it adds a local
+"GrabGist Local Signing" certificate to your login keychain, `build-app.sh` signs with it
+from then on, and the permission survives rebuilds. (`GRABGIST_SIGN_IDENTITY` overrides it.)
+If System Settings shows GrabGist switched on but the app still asks, the entry belongs
+to an older build: `tccutil reset ScreenCapture dev.grabgist.GrabGist`, then allow it again.
 
 ## Command line
 

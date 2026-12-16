@@ -21,13 +21,15 @@ final class ResultPanelController: NSObject, NSWindowDelegate {
             panel.level = .floating
             panel.isReleasedWhenClosed = false
             panel.hidesOnDeactivate = false
+            panel.collectionBehavior.insert(.moveToActiveSpace)
             panel.delegate = self
             panel.contentView = NSHostingView(rootView: ResultView(model: model))
             panel.center()
             self.panel = panel
         }
-        NSApp.activate()
+        NSApp.activate(ignoringOtherApps: true)
         panel?.makeKeyAndOrderFront(nil)
+        panel?.orderFrontRegardless()
     }
 
     func windowWillClose(_ notification: Notification) {

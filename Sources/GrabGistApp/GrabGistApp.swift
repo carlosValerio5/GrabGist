@@ -11,9 +11,6 @@ struct GrabGistApp: App {
         MenuBarExtra("GrabGist", systemImage: model.isWorking ? "hourglass" : "text.viewfinder") {
             MenuContent(model: model)
         }
-        Settings {
-            SettingsView(model: model)
-        }
     }
 }
 
@@ -27,13 +24,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     AppModel.shared.grab(mode)
                 }
             }
+            AppWindows.shared.showHome()
         }
+    }
+
+    /// Opening the app again (Finder, Spotlight, `open`) shows the Home window.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        MainActor.assumeIsolated { AppWindows.shared.showHome() }
+        return false
     }
 }
 
 struct MenuContent: View {
     @Bindable var model: AppModel
-    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         ForEach(Array(ExtractionMode.allCases.enumerated()), id: \.element) { index, mode in
@@ -60,10 +63,8 @@ struct MenuContent: View {
             Button("Cancel") { model.cancel() }
         }
         Divider()
-        Button("Settings…") {
-            NSApp.activate()
-            openSettings()
-        }
+        Button("Show GrabGist Window") { AppWindows.shared.showHome() }
+        Button("Settings…") { AppWindows.shared.showSettings() }
         .keyboardShortcut(",")
         Button("Quit GrabGist") { NSApp.terminate(nil) }
             .keyboardShortcut("q")

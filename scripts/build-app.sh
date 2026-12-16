@@ -1,17 +1,27 @@
 #!/bin/zsh
 # Builds dist/GrabGist.app from the SwiftPM GrabGistApp target.
 #
-#   scripts/build-app.sh            release build, ad-hoc signed
+#   scripts/build-app.sh            release build
 #   GRABGIST_SIGN_IDENTITY="Apple Development: …" scripts/build-app.sh
 #
-# Use a real signing identity if you can: macOS ties the Screen Recording
-# permission to the signature, and an ad-hoc signature changes on every build,
-# so you would have to allow it again after each rebuild.
+# macOS ties the Screen Recording permission to the signature. An ad-hoc signature
+# changes on every build, so the permission would be lost after each rebuild. Without
+# GRABGIST_SIGN_IDENTITY this signs with "GrabGist Local Signing" when that exists
+# (create it once with scripts/create-signing-identity.sh), otherwise ad hoc.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 CONFIG="${GRABGIST_CONFIG:-release}"
-IDENTITY="${GRABGIST_SIGN_IDENTITY:--}"
+LOCAL_IDENTITY="GrabGist Local Signing"
+if [[ -n "${GRABGIST_SIGN_IDENTITY:-}" ]]; then
+    IDENTITY="$GRABGIST_SIGN_IDENTITY"
+elif security find-identity -p codesigning | grep -q "\"$LOCAL_IDENTITY\""; then
+    IDENTITY="$LOCAL_IDENTITY"
+else
+    IDENTITY="-"
+    echo "warning: ad-hoc signing; Screen Recording permission resets on every rebuild." >&2
+    echo "         Run scripts/create-signing-identity.sh once to fix that." >&2
+fi
 VERSION="${GRABGIST_VERSION:-0.1.0}"
 APP="dist/GrabGist.app"
 

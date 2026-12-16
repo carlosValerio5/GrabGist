@@ -1,7 +1,8 @@
 #!/bin/zsh
 # Builds dist/GrabGist.app from the SwiftPM GrabGistApp target.
 #
-#   scripts/build-app.sh            release build
+#   scripts/build-app.sh            release build into dist/
+#   scripts/build-app.sh --install  also install to /Applications (or ~/Applications) and launch
 #   GRABGIST_SIGN_IDENTITY="Apple Development: …" scripts/build-app.sh
 #
 # macOS ties the Screen Recording permission to the signature. An ad-hoc signature
@@ -57,3 +58,21 @@ codesign --force --options runtime --sign "$IDENTITY" "$APP/Contents/Resources/g
 codesign --force --options runtime --sign "$IDENTITY" "$APP"
 codesign --verify --strict "$APP"
 echo "Built $APP (signed with: $IDENTITY)"
+
+if [[ "${1:-}" == "--install" ]]; then
+    # A fixed location matters: macOS caches Apple Vision's model per app path, so an
+    # installed app loads it once and every later launch reads instantly.
+    DEST_DIR="/Applications"
+    [[ -w "$DEST_DIR" ]] || DEST_DIR="$HOME/Applications"
+    mkdir -p "$DEST_DIR"
+    DEST="$DEST_DIR/GrabGist.app"
+    osascript -e 'quit app id "dev.grabgist.GrabGist"' >/dev/null 2>&1 || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        pgrep -f "GrabGist.app/Contents/MacOS/GrabGist" >/dev/null || break
+        sleep 0.3
+    done
+    rm -rf "$DEST"
+    ditto "$APP" "$DEST"
+    open "$DEST"
+    echo "Installed and launched $DEST"
+fi

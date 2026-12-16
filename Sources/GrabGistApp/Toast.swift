@@ -26,7 +26,8 @@ final class ToastController {
     private let state = ToastState()
     private var hideTask: Task<Void, Never>?
 
-    func show(_ content: ToastContent) {
+    /// - Parameter sticky: stay up until replaced (used for README screenshots).
+    func show(_ content: ToastContent, sticky: Bool = false) {
         state.content = content
         let panel = panel ?? makePanel()
         self.panel = panel
@@ -40,7 +41,7 @@ final class ToastController {
             }
         }
         hideTask?.cancel()
-        if let lifetime = content.lifetime {
+        if !sticky, let lifetime = content.lifetime {
             hideTask = Task {
                 try? await Task.sleep(for: lifetime)
                 guard !Task.isCancelled else { return }

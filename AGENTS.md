@@ -11,6 +11,7 @@ third-party dependencies. See README.md for what it does.
 - App bundle: `scripts/build-app.sh` → `dist/GrabGist.app`; `--install` also installs to /Applications and launches
 - Try an engine: `.build/debug/grabgist extract <png> -e vision|ollama|claude -m raw|markdown|gist|translate -v --timings`
 - Benchmark: `scripts/bench.sh [png]` (target: raw/markdown ≤ 300 ms on a full Retina screenshot, warm)
+- README images: `scripts/readme-shots.sh` (real captures staged by `scripts/readme-compose.swift`)
 - Check a screen's design: `.build/debug/GrabGistApp -GrabGistPreview general|engines|shortcuts|about|result|menu|toast`,
   then `screencapture -l <window id>`
 

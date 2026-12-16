@@ -11,7 +11,11 @@ struct GrabGistApp: App {
         MenuBarExtra {
             MenuPopover(model: model)
         } label: {
-            Image(systemName: model.isWorking ? "hourglass" : "text.viewfinder")
+            if model.isWorking {
+                Image(systemName: "hourglass")
+            } else {
+                Image(nsImage: MenuBarGlyph.image)
+            }
         }
         .menuBarExtraStyle(.window)
     }
@@ -125,7 +129,7 @@ struct MenuPopover: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Image(systemName: "text.viewfinder").foregroundStyle(Theme.accent)
+            BrandMark(size: 16)
             Text("GrabGist").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
             Spacer()
             if !model.hasScreenPermission {

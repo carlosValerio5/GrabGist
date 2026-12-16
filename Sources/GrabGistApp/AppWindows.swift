@@ -109,9 +109,7 @@ struct MainView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
-                Image(systemName: "text.viewfinder")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
+                BrandMark(size: 16)
                 Text("GrabGist").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
             }
             .padding(.horizontal, 10)

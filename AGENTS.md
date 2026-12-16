@@ -6,6 +6,7 @@ third-party dependencies. See README.md for what it does.
 ## Commands
 
 - Build: `swift build`
+- App icon: `scripts/icon/make-icon.sh` rebuilds `assets/icon/AppIcon.icns` (Gist Drop, drawn in `scripts/icon/render-icon.swift`); the menu bar glyph is `Sources/GrabGistApp/MenuBarGlyph.swift`, same shapes
 - Test: `swift test` (offline; includes real Apple Vision OCR on rendered images)
 - Live engine tests: `GRABGIST_LIVE=1 swift test --filter Live` (needs Ollama running and `claude` signed in)
 - App bundle: `scripts/build-app.sh` → `dist/GrabGist.app`; `--install` also installs to /Applications and launches

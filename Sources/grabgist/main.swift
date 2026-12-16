@@ -17,6 +17,8 @@ OPTIONS
   -p, --prompt <text>                        Extra instructions for AI engines
       --model <name>                         Model for the chosen AI engine
       --no-fallback                          Fail instead of falling back to Apple Vision
+      --fast                                 Apple Vision's fast model (lower quality, no load time)
+      --timings                              Print time per step to stderr
   -v, --verbose                              Print engine, timing and notes to stderr
 """
 
@@ -30,6 +32,8 @@ struct Options {
     var model: String?
     var fallback = true
     var verbose = false
+    var timings = false
+    var fast = false
 }
 
 enum CLIError: Error, CustomStringConvertible {
@@ -61,6 +65,8 @@ func parse(_ arguments: [String]) throws -> Options {
         case "--model": options.model = try value(for: argument)
         case "--no-fallback": options.fallback = false
         case "-v", "--verbose": options.verbose = true
+        case "--timings": options.timings = true
+        case "--fast": options.fast = true
         case "-h", "--help": options.command = "help"
         default:
             if options.command.isEmpty { options.command = argument } else { options.positionals.append(argument) }
@@ -94,12 +100,21 @@ func runExtraction(_ imageData: Data, options: Options) async throws {
         targetLanguage: options.language ?? settings.targetLanguage,
         customInstructions: options.prompt
     )
-    let service = ExtractionService.live(settings: settings)
+    let service: ExtractionService
+    if options.fast {
+        let vision = AppleVisionEngine(recognizer: settings.visionRecognizer(level: .fast))
+        service = ExtractionService(engines: [vision])
+    } else {
+        service = ExtractionService.live(settings: settings)
+    }
     let result = try await service.extract(request, using: engine, fallbackToVision: options.fallback && settings.fallbackToVision)
     print(result.text)
     if options.verbose {
-        let seconds = Double(result.duration.components.seconds) + Double(result.duration.components.attoseconds) / 1e18
-        printError(String(format: "[%@ · %@ · %.2fs]", result.engine.displayName, result.mode.displayName, seconds))
+        printError("[\(result.engine.displayName) · \(result.mode.displayName) · \(format(result.duration))]")
+    }
+    if options.timings {
+        let steps = result.timings.map { "\($0.step) \(format($0.duration))" }
+        printError("timings: " + (steps + ["total \(format(result.duration))"]).joined(separator: " · "))
     }
     for note in result.notes where options.verbose || result.engine != engine {
         printError("note: \(note)")
@@ -168,3 +183,8 @@ func main() async -> Int32 {
 }
 
 exit(await main())
+
+func format(_ duration: Duration) -> String {
+    let seconds = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+    return seconds < 1 ? String(format: "%.0fms", seconds * 1000) : String(format: "%.2fs", seconds)
+}

@@ -52,17 +52,35 @@ public struct ExtractionRequest: Sendable {
     public var targetLanguage: String
     /// Extra instructions appended to the model prompt.
     public var customInstructions: String?
+    /// Receives the answer so far while a model is still writing it (Ollama streams).
+    /// The final, cleaned text arrives in the result; this is only for live display.
+    public var onPartialText: PartialTextHandler?
 
     public init(
         imageData: Data,
         mode: ExtractionMode,
         targetLanguage: String = "English",
-        customInstructions: String? = nil
+        customInstructions: String? = nil,
+        onPartialText: PartialTextHandler? = nil
     ) {
         self.imageData = imageData
         self.mode = mode
         self.targetLanguage = targetLanguage
         self.customInstructions = customInstructions
+        self.onPartialText = onPartialText
+    }
+}
+
+public typealias PartialTextHandler = @Sendable (String) -> Void
+
+/// How long one step took, e.g. "recognize" or "layout".
+public struct Timing: Sendable, Equatable {
+    public var step: String
+    public var duration: Duration
+
+    public init(_ step: String, _ duration: Duration) {
+        self.step = step
+        self.duration = duration
     }
 }
 
@@ -70,10 +88,12 @@ public struct ExtractionRequest: Sendable {
 public struct EngineOutput: Sendable, Equatable {
     public var text: String
     public var notes: [String]
+    public var timings: [Timing]
 
-    public init(text: String, notes: [String] = []) {
+    public init(text: String, notes: [String] = [], timings: [Timing] = []) {
         self.text = text
         self.notes = notes
+        self.timings = timings
     }
 }
 
@@ -85,13 +105,17 @@ public struct ExtractionResult: Sendable, Equatable {
     /// Human-readable remarks, e.g. why a fallback happened.
     public var notes: [String]
     public var duration: Duration
+    /// Per-step breakdown, when the engine reports one.
+    public var timings: [Timing]
 
-    public init(text: String, engine: EngineID, mode: ExtractionMode, notes: [String], duration: Duration) {
+    public init(text: String, engine: EngineID, mode: ExtractionMode, notes: [String], duration: Duration,
+                timings: [Timing] = []) {
         self.text = text
         self.engine = engine
         self.mode = mode
         self.notes = notes
         self.duration = duration
+        self.timings = timings
     }
 }
 

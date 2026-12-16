@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import GrabGistCore
 
@@ -127,6 +128,18 @@ struct LiveEngineTests {
         let output = try await OllamaEngine(client: OllamaClient(config: OllamaConfig()))
             .extract(ExtractionRequest(imageData: try png(), mode: .raw))
         #expect(output.text.localizedCaseInsensitiveContains("quick brown fox"))
+    }
+
+    @Test func ollamaStreamsAGist() async throws {
+        let pieces = Mutex(0)
+        let engine = AppleVisionEngine(
+            recognizer: VisionTextRecognizer(recognitionLanguages: ["en-US"]),
+            languageModels: [OllamaTextModel(client: OllamaClient(config: OllamaConfig()))]
+        )
+        let request = ExtractionRequest(imageData: try png(), mode: .gist, onPartialText: { _ in pieces.withLock { $0 += 1 } })
+        let output = try await engine.extract(request)
+        #expect(!output.text.isEmpty)
+        #expect(pieces.withLock { $0 } > 1, "the answer should arrive in several pieces")
     }
 
     @Test func claudeCodeReadsText() async throws {

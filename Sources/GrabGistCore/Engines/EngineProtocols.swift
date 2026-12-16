@@ -15,6 +15,17 @@ public protocol TextTransformer: Sendable {
     ///   - text: OCR output.
     ///   - instructions: what to do with it, from `Prompts.textInstructions`.
     func transform(_ text: String, instructions: String) async throws -> String
+    /// Same, reporting the answer so far while it is written. Models that can't
+    /// stream use the default, which calls `onPartial` once at the end.
+    func transform(_ text: String, instructions: String, onPartial: PartialTextHandler?) async throws -> String
+}
+
+extension TextTransformer {
+    public func transform(_ text: String, instructions: String, onPartial: PartialTextHandler?) async throws -> String {
+        let output = try await transform(text, instructions: instructions)
+        onPartial?(output)
+        return output
+    }
 }
 
 /// OCR that returns positioned lines.

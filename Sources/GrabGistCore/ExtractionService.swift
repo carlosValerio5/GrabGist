@@ -12,6 +12,12 @@ public struct EngineSettings: Codable, Sendable, Equatable {
     public var fallbackToVision: Bool
     /// Apple Vision dictionary correction. Good for prose, can mangle code.
     public var visionLanguageCorrection: Bool
+    /// Let Vision detect the language. Slower (its first load takes twice as long);
+    /// otherwise Vision reads `visionLanguages`.
+    public var visionDetectLanguage: Bool
+    /// Vision languages in priority order ("en-US", "es-ES"). Empty means the user's
+    /// preferred languages from System Settings.
+    public var visionLanguages: [String]
 
     public static let `default` = EngineSettings()
 
@@ -21,7 +27,9 @@ public struct EngineSettings: Codable, Sendable, Equatable {
         claude: ClaudeCodeConfig = ClaudeCodeConfig(),
         targetLanguage: String = "English",
         fallbackToVision: Bool = true,
-        visionLanguageCorrection: Bool = true
+        visionLanguageCorrection: Bool = true,
+        visionDetectLanguage: Bool = false,
+        visionLanguages: [String] = []
     ) {
         self.engines = engines
         self.ollama = ollama
@@ -29,6 +37,8 @@ public struct EngineSettings: Codable, Sendable, Equatable {
         self.targetLanguage = targetLanguage
         self.fallbackToVision = fallbackToVision
         self.visionLanguageCorrection = visionLanguageCorrection
+        self.visionDetectLanguage = visionDetectLanguage
+        self.visionLanguages = visionLanguages
     }
 
     public init(from decoder: any Decoder) throws {
@@ -42,6 +52,18 @@ public struct EngineSettings: Codable, Sendable, Equatable {
         targetLanguage = try c.decodeIfPresent(String.self, forKey: .targetLanguage) ?? defaults.targetLanguage
         fallbackToVision = try c.decodeIfPresent(Bool.self, forKey: .fallbackToVision) ?? defaults.fallbackToVision
         visionLanguageCorrection = try c.decodeIfPresent(Bool.self, forKey: .visionLanguageCorrection) ?? defaults.visionLanguageCorrection
+        visionDetectLanguage = try c.decodeIfPresent(Bool.self, forKey: .visionDetectLanguage) ?? defaults.visionDetectLanguage
+        visionLanguages = try c.decodeIfPresent([String].self, forKey: .visionLanguages) ?? defaults.visionLanguages
+    }
+
+    /// The Vision recognizer these settings describe. Warm-up and extraction must use
+    /// the same configuration, or the warm-up loads the wrong model.
+    public func visionRecognizer(
+        level: VisionRecognitionLevel = .accurate,
+        currentUserLanguages: @autoclosure () -> [String] = VisionLanguages.forCurrentUser
+    ) -> VisionTextRecognizer {
+        let languages = visionDetectLanguage ? [] : (visionLanguages.isEmpty ? currentUserLanguages() : visionLanguages)
+        return VisionTextRecognizer(level: level, usesLanguageCorrection: visionLanguageCorrection, recognitionLanguages: languages)
     }
 
     public func engine(for mode: ExtractionMode) -> EngineID {
@@ -56,28 +78,43 @@ public struct EngineSettings: Codable, Sendable, Equatable {
 /// Picks the engine, runs it, and falls back to Apple Vision when it can't deliver.
 public struct ExtractionService: Sendable {
     private let engines: [EngineID: any TextExtractor]
+    private let availabilityCache: AvailabilityCache?
 
-    public init(engines: [any TextExtractor]) {
+    /// - Parameter availabilityCache: skips re-checking engines that were available recently.
+    public init(engines: [any TextExtractor], availabilityCache: AvailabilityCache? = nil) {
         self.engines = Dictionary(engines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        self.availabilityCache = availabilityCache
     }
 
     /// The real engines, configured from settings.
-    public static func live(settings: EngineSettings) -> ExtractionService {
+    /// - Parameter warmup: when given, Vision reads with its fast model until the
+    ///   accurate one has loaded.
+    public static func live(
+        settings: EngineSettings,
+        warmup: VisionWarmup? = nil,
+        availabilityCache: AvailabilityCache? = nil
+    ) -> ExtractionService {
         let ollama = OllamaClient(config: settings.ollama)
+        let recognizer = settings.visionRecognizer()
         let vision = AppleVisionEngine(
-            recognizer: VisionTextRecognizer(usesLanguageCorrection: settings.visionLanguageCorrection),
+            recognizer: recognizer,
+            quickRecognizer: warmup == nil ? nil : settings.visionRecognizer(level: .fast),
+            isWarm: { await warmup?.isReady ?? true },
             languageModels: OnDeviceLanguageModels.apple() + [OllamaTextModel(client: ollama)]
         )
         return ExtractionService(engines: [
             vision,
             OllamaEngine(client: ollama),
             ClaudeCodeEngine(config: settings.claude),
-        ])
+        ], availabilityCache: availabilityCache)
     }
 
+    /// Checks the engine now (never cached), and records the answer for later grabs.
     public func availability(of engine: EngineID) async -> EngineAvailability {
         guard let extractor = engines[engine] else { return .unavailable("Not configured.") }
-        return await extractor.availability()
+        let result = await extractor.availability()
+        await availabilityCache?.record(engine, result)
+        return result
     }
 
     public func extract(
@@ -90,7 +127,7 @@ public struct ExtractionService: Sendable {
         do {
             let output = try await run(engineID, request)
             return ExtractionResult(text: output.text, engine: engineID, mode: request.mode,
-                                    notes: output.notes, duration: clock.now - start)
+                                    notes: output.notes, duration: clock.now - start, timings: output.timings)
         } catch is CancellationError {
             throw CancellationError()
         } catch GrabGistError.invalidImage {
@@ -104,7 +141,8 @@ public struct ExtractionService: Sendable {
                 engine: .appleVision,
                 mode: request.mode,
                 notes: ["Used Apple Vision because \(engineID.displayName) could not finish. \(reason)"] + output.notes,
-                duration: clock.now - start
+                duration: clock.now - start,
+                timings: output.timings
             )
         }
     }
@@ -113,8 +151,10 @@ public struct ExtractionService: Sendable {
         guard let engine = engines[engineID] else {
             throw GrabGistError.engineUnavailable(engineID, "Not configured.")
         }
-        if case .unavailable(let reason) = await engine.availability() {
-            throw GrabGistError.engineUnavailable(engineID, reason)
+        if await availabilityCache?.isFresh(engineID) != true {
+            if case .unavailable(let reason) = await availability(of: engineID) {
+                throw GrabGistError.engineUnavailable(engineID, reason)
+            }
         }
         return try await engine.extract(request)
     }
